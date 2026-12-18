@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,7 +26,10 @@ func TestDefaultConfigPath(t *testing.T) {
 
 func TestNewDefaultConfigLayout(t *testing.T) {
 	base := t.TempDir()
-	cfg := newDefaultConfig(base)
+	cfg, err := newDefaultConfig(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if cfg.NodeID == "" || cfg.Name == "" {
 		t.Fatalf("node_id/name 不应为空: %+v", cfg)
 	}
@@ -135,5 +139,37 @@ func TestInitIgnoresEnrollmentTokenEnvironment(t *testing.T) {
 	}
 	if cfg.Master.Secret == "" || cfg.Master.Secret == "must-not-be-used" {
 		t.Fatalf("offline init did not generate an independent local secret: %q", cfg.Master.Secret)
+	}
+}
+
+func TestInitRejectsRandomReadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"node-id", 4},
+		{"dashboard-password", 16},
+		{"offline-secret", 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := randomRead
+			t.Cleanup(func() { randomRead = read })
+			randomRead = func(b []byte) (int, error) {
+				if len(b) == tc.size {
+					return 0, errors.New("random source unavailable")
+				}
+				return read(b)
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.toml")
+			if got := cmdInit([]string{"--config", path, "--node-id", "offline", "--data-dir", dir}); got != 1 {
+				t.Errorf("init returned %d after random read failure, want 1", got)
+			}
+			for _, file := range []string{path, path + ".init"} {
+				if _, err := os.Lstat(file); !os.IsNotExist(err) {
+					t.Errorf("expected %s to be absent, got %v", file, err)
+				}
+			}
+		})
 	}
 }

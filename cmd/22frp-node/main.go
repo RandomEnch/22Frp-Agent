@@ -67,17 +67,25 @@ func platformBaseDir() string {
 
 // newDefaultConfig 返回平台相关的默认配置；baseDir 非空时把数据目录与
 // frps 相关路径全部指向该目录。
-func newDefaultConfig(baseDir string) *config.Config {
+func newDefaultConfig(baseDir string) (*config.Config, error) {
+	id, err := randomHex(4)
+	if err != nil {
+		return nil, fmt.Errorf("生成节点 ID 失败: %w", err)
+	}
+	password, err := randomHex(16)
+	if err != nil {
+		return nil, fmt.Errorf("生成面板密码失败: %w", err)
+	}
 	cfg := config.Default()
-	cfg.NodeID = "node-" + randomHex(4)
+	cfg.NodeID = "node-" + id
 	cfg.Name = "自动生成节点"
-	cfg.FRP.DashboardPassword = randomHex(16)
+	cfg.FRP.DashboardPassword = password
 	if baseDir != "" {
 		cfg.DataDir = filepath.Join(baseDir, "data")
 		cfg.FRP.Bin = filepath.Join(baseDir, "frps.exe")
 		cfg.FRP.ConfigPath = filepath.Join(baseDir, "frps.toml")
 	}
-	return cfg
+	return cfg, nil
 }
 
 func main() {
@@ -184,7 +192,10 @@ func writeDefaultConfig(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("创建配置目录失败: %w", err)
 	}
-	cfg := newDefaultConfig(platformBaseDir())
+	cfg, err := newDefaultConfig(platformBaseDir())
+	if err != nil {
+		return err
+	}
 	header := "# 22Frp 节点端配置（由 22frp-node 自动生成，可手工编辑；已存在时不会被覆盖）\n"
 	if err := writeConfigFile(path, cfg, header); err != nil {
 		return fmt.Errorf("生成默认配置失败: %w", err)
@@ -539,7 +550,11 @@ func cmdInit(args []string) int {
 		return 2
 	}
 	base := platformBaseDir()
-	cfg := newDefaultConfig(base)
+	cfg, err := newDefaultConfig(base)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	cfg.NodeID = *nodeID
 	cfg.Name = orDefault(*name, *nodeID)
 	dd := strings.TrimSpace(*dataDir)
@@ -620,7 +635,11 @@ func prepareMasterCredentials(cfg *config.Config, enrollToken string) error {
 	}
 	if masterURL == "" {
 		if cfg.Master.Secret == "" {
-			cfg.Master.Secret = randomHex(32)
+			secret, err := randomHex(32)
+			if err != nil {
+				return fmt.Errorf("生成离线节点密钥失败: %w", err)
+			}
+			cfg.Master.Secret = secret
 		}
 		return nil
 	}
@@ -732,12 +751,14 @@ func writeConfigFile(path string, cfg *config.Config, header string) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func randomHex(n int) string {
+var randomRead = rand.Read
+
+func randomHex(n int) (string, error) {
 	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%d", time.Now().UnixNano())
+	if _, err := randomRead(buf); err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(buf)
+	return hex.EncodeToString(buf), nil
 }
 
 func orDefault(v, def string) string {
