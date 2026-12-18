@@ -523,9 +523,6 @@ func cmdInit(args []string) int {
 		fmt.Fprintln(os.Stderr, "配置已存在或无法检查，拒绝重新入网")
 		return 1
 	}
-	if *enrollFile == "" && *enrollToken == "" && *secret == "" && *secretFile == "" {
-		*enrollToken = os.Getenv("NODE_ENROLL_TOKEN")
-	}
 	for file, dst := range map[*string]*string{secretFile: secret, enrollFile: enrollToken} {
 		if *file == "" {
 			continue

@@ -31,7 +31,15 @@ package() (
 set -eu
 case $1 in
     version) echo test-agent;;
-    init) [[ $2 == --config ]]; echo original > "$3";;
+    init)
+        [[ $2 == --config ]]; cfg=$3; shift 3; secret=;
+        while (($#)); do
+            case $1 in
+                --secret-file|--enroll-token-file) secret=$(cat "$2"); shift 2;;
+                *) shift;;
+            esac
+        done
+        printf 'original\nsecret = "%s"\n' "$secret" > "$cfg";;
     status) test -e /tmp/running && test ! -e /tmp/fail-health;;
     *) exit 2;;
 esac
@@ -72,6 +80,13 @@ printf X >> /tmp/corrupt.run
 if bash /tmp/corrupt.run install; then exit 1; fi
 rm -f /tmp/corrupt.run
 bash "$repo/deploy/build-onboard.sh" --package "$broken_package" --output /tmp/broken.run --arch amd64 --version 0.2.1
+# An ambient enrollment token must be ignored; the installer must use its hidden prompt instead.
+printf 'n\nprompt-secret-from-hidden-input\n' | NODE_ENROLL_TOKEN=must-not-be-used \
+bash /tmp/good.run install --master https://test.invalid --node-id env-test \
+  --public-key AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+grep -qx 'secret = "prompt-secret-from-hidden-input"' /etc/22frp-node/config.toml
+bash /tmp/good.run --purge
+: > /tmp/calls
 printf 'fixture-not-a-secret\n' > /tmp/credential
 bash /tmp/good.run install --master https://test.invalid --node-id test --secret-file /tmp/credential
 grep -qx 'fixture-not-a-secret' /tmp/credential
@@ -103,6 +118,7 @@ test ! -e /opt/22frp-node/.first-install-retry
 systemctl disable 22frp-node
 bash /tmp/good.run install
 test ! -e /tmp/enabled
+test ! -e /tmp/running
 mv /tmp/legacy-config.toml /etc/22frp/config.toml
 bash /tmp/good.run uninstall
 test -s /etc/22frp-node/config.toml

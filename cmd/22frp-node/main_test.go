@@ -121,3 +121,19 @@ func TestInitPreservesIdentityAndAcceptsPrivateFiles(t *testing.T) {
 		t.Fatal("wrong generated config", err)
 	}
 }
+
+func TestInitIgnoresEnrollmentTokenEnvironment(t *testing.T) {
+	t.Setenv("NODE_ENROLL_TOKEN", "must-not-be-used")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if got := cmdInit([]string{"--config", path, "--node-id", "offline-env-test", "--data-dir", filepath.Join(dir, "data")}); got != 0 {
+		t.Fatalf("offline init with an ambient enrollment token returned %d", got)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("generated config cannot be loaded: %v", err)
+	}
+	if cfg.Master.Secret == "" || cfg.Master.Secret == "must-not-be-used" {
+		t.Fatalf("offline init did not generate an independent local secret: %q", cfg.Master.Secret)
+	}
+}

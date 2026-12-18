@@ -136,16 +136,11 @@ if [[ ! -e $cfg ]]; then
   [[ -n $id ]] || read -rp '节点代号: ' id
   [[ -n $id && -n $master ]] || die '请提供后端地址和节点代号'
   if [[ -z $kind ]]; then
-    if [[ -n ${NODE_ENROLL_TOKEN:-} ]]; then
-      value=$NODE_ENROLL_TOKEN; unset NODE_ENROLL_TOKEN
-      kind=--enroll-token-file
-    else
-      read -rp '使用安装令牌？[y/N，默认节点密钥] ' choice
-      kind=--secret-file
-      if [[ $choice == [yY] ]]; then kind=--enroll-token-file; fi
-      read -rsp '请输入凭据: ' value
-      echo
-    fi
+    read -rp '使用安装令牌？[y/N，默认节点密钥] ' choice
+    kind=--secret-file
+    if [[ $choice == [yY] ]]; then kind=--enroll-token-file; fi
+    read -rsp '请输入凭据: ' value
+    echo
     credential=$work/credential
     printf '%s' "$value" > "$credential"
     unset value
@@ -188,6 +183,10 @@ if systemctl is-active --quiet "$service"; then was_active=1; fi
 # Updating a managed unit reuses its existing systemd enablement links.
 if activate "$dest" && { [[ -n $previous && $retry == 0 ]] || systemctl enable "$service"; }; then
   if ((skip)); then exit 0; fi
+  if [[ -n $previous && $retry == 0 && $was_active == 0 ]]; then
+    echo '服务当前停机，保留停机状态'
+    exit 0
+  fi
   if systemctl restart "$service" && wait_ready; then
     if ((retry)); then rm -f -- "$retry_marker"; fi
     echo "已就绪。状态和日志请用 bash $0 status 或 bash $0 logs"
