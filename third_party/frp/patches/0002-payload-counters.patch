@@ -1,0 +1,243 @@
+diff --git a/pkg/util/version/version.go b/pkg/util/version/version.go
+--- a/pkg/util/version/version.go
++++ b/pkg/util/version/version.go
+@@ -14,9 +14,8 @@
+ 
+ package version
+ 
+-var version = "0.61.0-22frp1"
++var version = "0.61.0-22frp2"
+ 
+ func Full() string {
+ 	return version
+ }
+-
+diff --git a/pkg/metrics/mem/types.go b/pkg/metrics/mem/types.go
+--- a/pkg/metrics/mem/types.go
++++ b/pkg/metrics/mem/types.go
+@@ -33,13 +33,14 @@
+ }
+ 
+ type ProxyStats struct {
+-	Name            string
+-	Type            string
+-	TodayTrafficIn  int64
+-	TodayTrafficOut int64
+-	LastStartTime   string
+-	LastCloseTime   string
+-	CurConns        int64
++	PayloadIn, PayloadOut int64
++	Name                  string
++	Type                  string
++	TodayTrafficIn        int64
++	TodayTrafficOut       int64
++	LastStartTime         string
++	LastCloseTime         string
++	CurConns              int64
+ }
+ 
+ type ProxyTrafficInfo struct {
+@@ -49,13 +50,14 @@
+ }
+ 
+ type ProxyStatistics struct {
+-	Name          string
+-	ProxyType     string
+-	TrafficIn     metric.DateCounter
+-	TrafficOut    metric.DateCounter
+-	CurConns      metric.Counter
+-	LastStartTime time.Time
+-	LastCloseTime time.Time
++	PayloadIn, PayloadOut int64
++	Name                  string
++	ProxyType             string
++	TrafficIn             metric.DateCounter
++	TrafficOut            metric.DateCounter
++	CurConns              metric.Counter
++	LastStartTime         time.Time
++	LastCloseTime         time.Time
+ }
+ 
+ type ServerStatistics struct {
+diff --git a/pkg/metrics/mem/server.go b/pkg/metrics/mem/server.go
+--- a/pkg/metrics/mem/server.go
++++ b/pkg/metrics/mem/server.go
+@@ -165,6 +165,7 @@
+ 
+ 	proxyStats, ok := m.info.ProxyStatistics[name]
+ 	if ok {
++		proxyStats.PayloadIn += trafficBytes
+ 		proxyStats.TrafficIn.Inc(trafficBytes)
+ 		m.info.ProxyStatistics[name] = proxyStats
+ 	}
+@@ -178,6 +179,7 @@
+ 
+ 	proxyStats, ok := m.info.ProxyStatistics[name]
+ 	if ok {
++		proxyStats.PayloadOut += trafficBytes
+ 		proxyStats.TrafficOut.Inc(trafficBytes)
+ 		m.info.ProxyStatistics[name] = proxyStats
+ 	}
+@@ -212,8 +214,9 @@
+ 		}
+ 
+ 		ps := &ProxyStats{
+-			Name:            name,
+-			Type:            proxyStats.ProxyType,
++			Name:      name,
++			Type:      proxyStats.ProxyType,
++			PayloadIn: proxyStats.PayloadIn, PayloadOut: proxyStats.PayloadOut,
+ 			TodayTrafficIn:  proxyStats.TrafficIn.TodayCount(),
+ 			TodayTrafficOut: proxyStats.TrafficOut.TodayCount(),
+ 			CurConns:        int64(proxyStats.CurConns.Count()),
+@@ -243,8 +246,9 @@
+ 		}
+ 
+ 		res = &ProxyStats{
+-			Name:            name,
+-			Type:            proxyStats.ProxyType,
++			Name:      name,
++			Type:      proxyStats.ProxyType,
++			PayloadIn: proxyStats.PayloadIn, PayloadOut: proxyStats.PayloadOut,
+ 			TodayTrafficIn:  proxyStats.TrafficIn.TodayCount(),
+ 			TodayTrafficOut: proxyStats.TrafficOut.TodayCount(),
+ 			CurConns:        int64(proxyStats.CurConns.Count()),
+diff --git a/server/dashboard_api.go b/server/dashboard_api.go
+--- a/server/dashboard_api.go
++++ b/server/dashboard_api.go
+@@ -199,6 +199,8 @@
+ 	Name            string      `json:"name"`
+ 	Conf            interface{} `json:"conf"`
+ 	ClientVersion   string      `json:"clientVersion,omitempty"`
++	PayloadIn       int64       `json:"payloadIn"`
++	PayloadOut      int64       `json:"payloadOut"`
+ 	TodayTrafficIn  int64       `json:"todayTrafficIn"`
+ 	TodayTrafficOut int64       `json:"todayTrafficOut"`
+ 	CurConns        int64       `json:"curConns"`
+@@ -260,6 +262,7 @@
+ 			proxyInfo.Status = "offline"
+ 		}
+ 		proxyInfo.Name = ps.Name
++		proxyInfo.PayloadIn, proxyInfo.PayloadOut = ps.PayloadIn, ps.PayloadOut
+ 		proxyInfo.TodayTrafficIn = ps.TodayTrafficIn
+ 		proxyInfo.TodayTrafficOut = ps.TodayTrafficOut
+ 		proxyInfo.CurConns = ps.CurConns
+@@ -274,6 +277,8 @@
+ type GetProxyStatsResp struct {
+ 	Name            string      `json:"name"`
+ 	Conf            interface{} `json:"conf"`
++	PayloadIn       int64       `json:"payloadIn"`
++	PayloadOut      int64       `json:"payloadOut"`
+ 	TodayTrafficIn  int64       `json:"todayTrafficIn"`
+ 	TodayTrafficOut int64       `json:"todayTrafficOut"`
+ 	CurConns        int64       `json:"curConns"`
+@@ -334,6 +339,7 @@
+ 		} else {
+ 			proxyInfo.Status = "offline"
+ 		}
++		proxyInfo.PayloadIn, proxyInfo.PayloadOut = ps.PayloadIn, ps.PayloadOut
+ 		proxyInfo.TodayTrafficIn = ps.TodayTrafficIn
+ 		proxyInfo.TodayTrafficOut = ps.TodayTrafficOut
+ 		proxyInfo.CurConns = ps.CurConns
+diff --git a/server/proxy/udp.go b/server/proxy/udp.go
+--- a/server/proxy/udp.go
++++ b/server/proxy/udp.go
+@@ -141,7 +141,7 @@
+ 					metrics.Server.AddTrafficOut(
+ 						pxy.GetName(),
+ 						pxy.GetConfigurer().GetBaseConfig().Type,
+-						int64(len(m.Content)),
++						packetBytes(m),
+ 					)
+ 				}); errRet != nil {
+ 					conn.Close()
+@@ -171,7 +171,7 @@
+ 				metrics.Server.AddTrafficIn(
+ 					pxy.GetName(),
+ 					pxy.GetConfigurer().GetBaseConfig().Type,
+-					int64(len(udpMsg.Content)),
++					packetBytes(udpMsg),
+ 				)
+ 				continue
+ 			case <-ctx.Done():
+@@ -217,9 +217,7 @@
+ 			}
+ 
+ 			if pxy.GetLimiter() != nil {
+-				rwc = libio.WrapReadWriteCloser(limit.NewReader(rwc, pxy.GetLimiter()), limit.NewWriter(rwc, pxy.GetLimiter()), func() error {
+-					return rwc.Close()
+-				})
++				rwc = libio.WrapReadWriteCloser(limit.NewReader(rwc, pxy.GetLimiter()), limit.NewWriter(rwc, pxy.GetLimiter()), rwc.Close)
+ 			}
+ 
+ 			pxy.workConn = netpkg.WrapReadWriteCloserToConn(rwc, workConn)
+@@ -245,6 +243,15 @@
+ 	return remoteAddr, nil
+ }
+ 
++// Count the datagram, excluding the base64 envelope used on the work connection.
++func packetBytes(m *msg.UDPPacket) int64 {
++	buf, err := udp.GetContent(m)
++	if err != nil {
++		return 0
++	}
++	return int64(len(buf))
++}
++
+ func (pxy *UDPProxy) Close() {
+ 	pxy.mu.Lock()
+ 	defer pxy.mu.Unlock()
+diff --git a/server/proxy/proxy.go b/server/proxy/proxy.go
+--- a/server/proxy/proxy.go
++++ b/server/proxy/proxy.go
+@@ -253,9 +253,7 @@
+ 	}
+ 
+ 	if pxy.GetLimiter() != nil {
+-		local = libio.WrapReadWriteCloser(limit.NewReader(local, pxy.GetLimiter()), limit.NewWriter(local, pxy.GetLimiter()), func() error {
+-			return local.Close()
+-		})
++		local = libio.WrapReadWriteCloser(limit.NewReader(local, pxy.GetLimiter()), limit.NewWriter(local, pxy.GetLimiter()), local.Close)
+ 	}
+ 
+ 	xl.Debugf("join connections, workConn(l[%s] r[%s]) userConn(l[%s] r[%s])", workConn.LocalAddr().String(),
+@@ -264,11 +262,31 @@
+ 	name := pxy.GetName()
+ 	proxyType := cfg.Type
+ 	metrics.Server.OpenConnection(name, proxyType)
+-	inCount, outCount, _ := libio.Join(local, userConn)
++	libio.Join(&meteredWorkConn{local, name, proxyType}, userConn)
+ 	metrics.Server.CloseConnection(name, proxyType)
+-	metrics.Server.AddTrafficIn(name, proxyType, inCount)
+-	metrics.Server.AddTrafficOut(name, proxyType, outCount)
+ 	xl.Debugf("join connections closed")
++}
++
++// Record uncompressed bytes during transfer, including long-running connections.
++type meteredWorkConn struct {
++	io.ReadWriteCloser
++	name, kind string
++}
++
++func (c *meteredWorkConn) Write(b []byte) (int, error) {
++	n, err := c.ReadWriteCloser.Write(b)
++	if n > 0 {
++		metrics.Server.AddTrafficIn(c.name, c.kind, int64(n))
++	}
++	return n, err
++}
++
++func (c *meteredWorkConn) Read(b []byte) (int, error) {
++	n, err := c.ReadWriteCloser.Read(b)
++	if n > 0 {
++		metrics.Server.AddTrafficOut(c.name, c.kind, int64(n))
++	}
++	return n, err
+ }
+ 
+ type Options struct {
+@@ -360,4 +378,3 @@
+ 	pxy, ok = pm.pxys[name]
+ 	return
+ }
+-

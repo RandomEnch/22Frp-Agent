@@ -1,0 +1,88 @@
+diff --git a/pkg/util/version/version.go b/pkg/util/version/version.go
+index 91b2ed9..10b1c19 100644
+--- a/pkg/util/version/version.go
++++ b/pkg/util/version/version.go
+@@ -14,8 +14,9 @@
+ 
+ package version
+ 
+-var version = "0.61.0"
++var version = "0.61.0-22frp1"
+ 
+ func Full() string {
+ 	return version
+ }
++
+diff --git a/server/proxy/proxy.go b/server/proxy/proxy.go
+index c7c18c3..95c7d0c 100644
+--- a/server/proxy/proxy.go
++++ b/server/proxy/proxy.go
+@@ -288,7 +288,7 @@ func NewProxy(ctx context.Context, options *Options) (pxy Proxy, err error) {
+ 	var limiter *rate.Limiter
+ 	limitBytes := configurer.GetBaseConfig().Transport.BandwidthLimit.Bytes()
+ 	if limitBytes > 0 && configurer.GetBaseConfig().Transport.BandwidthLimitMode == types.BandwidthLimitModeServer {
+-		limiter = rate.NewLimiter(rate.Limit(float64(limitBytes)), int(limitBytes))
++		limiter = sharedTunnelLimiter(options.UserInfo.User, limitBytes)
+ 	}
+ 
+ 	basePxy := BaseProxy{
+@@ -360,3 +360,4 @@ func (pm *Manager) GetByName(name string) (pxy Proxy, ok bool) {
+ 	pxy, ok = pm.pxys[name]
+ 	return
+ }
++
+diff --git a/server/proxy/tunnel_limiter.go b/server/proxy/tunnel_limiter.go
+new file mode 100644
+index 0000000..f3beb9d
+--- /dev/null
++++ b/server/proxy/tunnel_limiter.go
+@@ -0,0 +1,49 @@
++// Copyright 2026 The 22Frp Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package proxy
++
++import (
++	"sync"
++
++	"golang.org/x/time/rate"
++)
++
++// tunnelLimiters 按隧道（frp user）维度共享限速器。
++//
++// 22Frp 补丁：上游 frp 为每个 proxy 单独创建 rate.Limiter，而一条隧道可能
++// 对应多个端口（多个 proxy），导致「限速作用于隧道」无法表达。
++// 这里改为同一 user 的所有 proxy 复用同一个 limiter，聚合流量即被限制在
++// 隧道配额内；套餐变更时直接调整现有 limiter，客户端无需重连。
++var tunnelLimiters sync.Map // map[string]*rate.Limiter
++
++func sharedTunnelLimiter(user string, limitBytes int64) *rate.Limiter {
++	if user == "" || limitBytes <= 0 {
++		return nil
++	}
++	if v, ok := tunnelLimiters.Load(user); ok {
++		l := v.(*rate.Limiter)
++		if int64(l.Limit()) != limitBytes || l.Burst() != int(limitBytes) {
++			l.SetLimit(rate.Limit(float64(limitBytes)))
++			l.SetBurst(int(limitBytes))
++		}
++		return l
++	}
++	l := rate.NewLimiter(rate.Limit(float64(limitBytes)), int(limitBytes))
++	actual, loaded := tunnelLimiters.LoadOrStore(user, l)
++	if loaded {
++		return actual.(*rate.Limiter)
++	}
++	return l
++}

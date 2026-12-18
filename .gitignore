@@ -1,8 +1,34 @@
+# Go
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# 运行时数据
+/var/
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# 旧版 Python（保留在仓库中，但不参与构建/索引）
+/backup/legacy-python/frp/
+/backup/legacy-python/logs/
+/backup/legacy-python/frps_instances/
+/backup/legacy-python/.venv/
 __pycache__/
 .venv/
+
+# 编辑器
 .idea/
-.vscode/
 .cursor/
-logs/
-frp/*
+.vscode/
+
+/deploy/.env
+/deploy/bootstrap/
+**/config.toml
+**/frps.toml
 .env
+*.key

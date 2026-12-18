@@ -1,0 +1,9 @@
+**
+!deploy/
+deploy/**
+!deploy/entrypoint.sh
+!deploy/Dockerfile
+!dist/
+dist/**
+!dist/22frp-node_*_linux_*.tar.gz
+!dist/22frp-node_*_linux_*.tar.gz.sha256

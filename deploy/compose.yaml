@@ -1,0 +1,38 @@
+name: ${COMPOSE_PROJECT_NAME:-frp22-node}
+services:
+  node:
+    image: ${NODE_IMAGE:-frp22-node:0.2.1}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        NODE_VERSION: ${NODE_VERSION:-0.2.1}
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 20s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MASTER_URL: ${MASTER_URL:-}
+      NODE_ID: ${NODE_ID:-}
+      NODE_NAME: ${NODE_NAME:-}
+      PLAN_PUBLIC_KEY: ${PLAN_PUBLIC_KEY:-}
+      CONTROL_PORT: ${CONTROL_PORT:-7000}
+      PORT_RANGE: ${PORT_RANGE:-55000-55999}
+      CREDENTIAL_KIND: ${CREDENTIAL_KIND:-secret}
+      INSECURE_DEBUG: ${INSECURE_DEBUG:-0}
+    volumes:
+      - node-data:/var/lib/22frp
+      - ./bootstrap:/bootstrap:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+volumes:
+  node-data:
+    name: ${NODE_VOLUME:-frp22-node-data}

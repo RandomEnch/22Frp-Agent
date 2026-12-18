@@ -1,0 +1,288 @@
+diff --git a/pkg/metrics/mem/generation_test.go b/pkg/metrics/mem/generation_test.go
+new file mode 100644
+index 0000000..58125d6
+--- /dev/null
++++ b/pkg/metrics/mem/generation_test.go
+@@ -0,0 +1,67 @@
++package mem
++
++import (
++	"testing"
++	"time"
++)
++
++func TestProxyStatisticsGenerationTracksCounterLifetime(t *testing.T) {
++	m := newServerMetrics()
++	m.NewProxy("p", "tcp")
++	m.AddTrafficIn("p", "tcp", 100)
++	first := proxyGeneration(t, m.GetProxiesByTypeAndName("tcp", "p"))
++
++	m.NewProxy("other", "tcp")
++	if got := proxyGeneration(t, m.GetProxiesByTypeAndName("tcp", "other")); got == first {
++		t.Fatal("different proxy statistics objects share a generation")
++	}
++	var listed uint64
++	for _, stats := range m.GetProxiesByType("tcp") {
++		if stats.Name == "p" {
++			listed = proxyGeneration(t, stats)
++		}
++	}
++	if listed != first {
++		t.Fatalf("list generation = %d, detail generation = %d", listed, first)
++	}
++
++	m.CloseProxy("p", "tcp")
++	m.NewProxy("p", "tcp")
++	stats := m.GetProxiesByTypeAndName("tcp", "p")
++	if got := proxyGeneration(t, stats); got != first || stats.PayloadIn != 100 {
++		t.Fatalf("reconnect changed generation or counter: generation=%d, payloadIn=%d", got, stats.PayloadIn)
++	}
++
++	m.CloseProxy("p", "tcp")
++	// Supply a deterministic offline age regardless of the platform's clock resolution.
++	m.info.ProxyStatistics["p"].LastStartTime = time.Now().Add(-2 * time.Hour)
++	m.info.ProxyStatistics["p"].LastCloseTime = time.Now().Add(-time.Hour)
++	if removed, _ := m.ClearOfflineProxies(); removed != 1 {
++		t.Fatalf("removed %d entries, want 1", removed)
++	}
++	m.NewProxy("p", "tcp")
++	m.AddTrafficIn("p", "tcp", 150)
++	stats = m.GetProxiesByTypeAndName("tcp", "p")
++	second := proxyGeneration(t, stats)
++	if second == first || stats.PayloadIn != 150 {
++		t.Fatalf("rebuilt counters need a new generation: generation=%d, payloadIn=%d", second, stats.PayloadIn)
++	}
++
++	m.CloseProxy("p", "tcp")
++	m.NewProxy("p", "udp")
++	stats = m.GetProxiesByTypeAndName("udp", "p")
++	if got := proxyGeneration(t, stats); got == second || stats.PayloadIn != 0 {
++		t.Fatalf("changing proxy type needs new counters: generation=%d, payloadIn=%d", got, stats.PayloadIn)
++	}
++}
++
++func proxyGeneration(t *testing.T, stats *ProxyStats) uint64 {
++	t.Helper()
++	if stats == nil {
++		t.Fatal("proxy statistics are missing")
++	}
++	if stats.Generation == 0 {
++		t.Fatal("proxy statistics must expose a nonzero generation")
++	}
++	return stats.Generation
++}
+diff --git a/pkg/metrics/mem/server.go b/pkg/metrics/mem/server.go
+index 34dc94c..0d0a101 100644
+--- a/pkg/metrics/mem/server.go
++++ b/pkg/metrics/mem/server.go
+@@ -16,6 +16,7 @@ package mem
+ 
+ import (
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/fatedier/frp/pkg/util/log"
+@@ -26,6 +27,8 @@ import (
+ var (
+ 	sm = newServerMetrics()
+ 
++	proxyStatsGeneration atomic.Uint64 // zero is reserved for a missing generation
++
+ 	ServerMetrics  server.ServerMetrics
+ 	StatsCollector Collector
+ )
+@@ -111,6 +114,7 @@ func (m *serverMetrics) NewProxy(name string, proxyType string) {
+ 	proxyStats, ok := m.info.ProxyStatistics[name]
+ 	if !(ok && proxyStats.ProxyType == proxyType) {
+ 		proxyStats = &ProxyStatistics{
++			Generation: proxyStatsGeneration.Add(1),
+ 			Name:       name,
+ 			ProxyType:  proxyType,
+ 			CurConns:   metric.NewCounter(),
+@@ -217,6 +221,7 @@ func (m *serverMetrics) GetProxiesByType(proxyType string) []*ProxyStats {
+ 			Name:      name,
+ 			Type:      proxyStats.ProxyType,
+ 			PayloadIn: proxyStats.PayloadIn, PayloadOut: proxyStats.PayloadOut,
++			Generation:      proxyStats.Generation,
+ 			TodayTrafficIn:  proxyStats.TrafficIn.TodayCount(),
+ 			TodayTrafficOut: proxyStats.TrafficOut.TodayCount(),
+ 			CurConns:        int64(proxyStats.CurConns.Count()),
+@@ -249,6 +254,7 @@ func (m *serverMetrics) GetProxiesByTypeAndName(proxyType string, proxyName stri
+ 			Name:      name,
+ 			Type:      proxyStats.ProxyType,
+ 			PayloadIn: proxyStats.PayloadIn, PayloadOut: proxyStats.PayloadOut,
++			Generation:      proxyStats.Generation,
+ 			TodayTrafficIn:  proxyStats.TrafficIn.TodayCount(),
+ 			TodayTrafficOut: proxyStats.TrafficOut.TodayCount(),
+ 			CurConns:        int64(proxyStats.CurConns.Count()),
+diff --git a/pkg/metrics/mem/types.go b/pkg/metrics/mem/types.go
+index 0effdcd..720889b 100644
+--- a/pkg/metrics/mem/types.go
++++ b/pkg/metrics/mem/types.go
+@@ -34,6 +34,7 @@ type ServerStats struct {
+ 
+ type ProxyStats struct {
+ 	PayloadIn, PayloadOut int64
++	Generation            uint64
+ 	Name                  string
+ 	Type                  string
+ 	TodayTrafficIn        int64
+@@ -51,6 +52,7 @@ type ProxyTrafficInfo struct {
+ 
+ type ProxyStatistics struct {
+ 	PayloadIn, PayloadOut int64
++	Generation            uint64
+ 	Name                  string
+ 	ProxyType             string
+ 	TrafficIn             metric.DateCounter
+diff --git a/server/dashboard_api.go b/server/dashboard_api.go
+index ee9e3cd..7f73986 100644
+--- a/server/dashboard_api.go
++++ b/server/dashboard_api.go
+@@ -199,6 +199,7 @@ type ProxyStatsInfo struct {
+ 	Name            string      `json:"name"`
+ 	Conf            interface{} `json:"conf"`
+ 	ClientVersion   string      `json:"clientVersion,omitempty"`
++	Generation      uint64      `json:"generation,omitempty"`
+ 	PayloadIn       int64       `json:"payloadIn"`
+ 	PayloadOut      int64       `json:"payloadOut"`
+ 	TodayTrafficIn  int64       `json:"todayTrafficIn"`
+@@ -262,6 +263,7 @@ func (svr *Service) getProxyStatsByType(proxyType string) (proxyInfos []*ProxySt
+ 			proxyInfo.Status = "offline"
+ 		}
+ 		proxyInfo.Name = ps.Name
++		proxyInfo.Generation = ps.Generation
+ 		proxyInfo.PayloadIn, proxyInfo.PayloadOut = ps.PayloadIn, ps.PayloadOut
+ 		proxyInfo.TodayTrafficIn = ps.TodayTrafficIn
+ 		proxyInfo.TodayTrafficOut = ps.TodayTrafficOut
+@@ -277,6 +279,7 @@ func (svr *Service) getProxyStatsByType(proxyType string) (proxyInfos []*ProxySt
+ type GetProxyStatsResp struct {
+ 	Name            string      `json:"name"`
+ 	Conf            interface{} `json:"conf"`
++	Generation      uint64      `json:"generation,omitempty"`
+ 	PayloadIn       int64       `json:"payloadIn"`
+ 	PayloadOut      int64       `json:"payloadOut"`
+ 	TodayTrafficIn  int64       `json:"todayTrafficIn"`
+@@ -339,6 +342,7 @@ func (svr *Service) getProxyStatsByTypeAndName(proxyType string, proxyName strin
+ 		} else {
+ 			proxyInfo.Status = "offline"
+ 		}
++		proxyInfo.Generation = ps.Generation
+ 		proxyInfo.PayloadIn, proxyInfo.PayloadOut = ps.PayloadIn, ps.PayloadOut
+ 		proxyInfo.TodayTrafficIn = ps.TodayTrafficIn
+ 		proxyInfo.TodayTrafficOut = ps.TodayTrafficOut
+diff --git a/server/proxy/metering_test.go b/server/proxy/metering_test.go
+new file mode 100644
+index 0000000..711bc05
+--- /dev/null
++++ b/server/proxy/metering_test.go
+@@ -0,0 +1,65 @@
++package proxy
++
++import (
++	"context"
++	"io"
++	"net"
++	"strings"
++	"testing"
++
++	v1 "github.com/fatedier/frp/pkg/config/v1"
++	"github.com/fatedier/frp/pkg/metrics/mem"
++	plugin "github.com/fatedier/frp/pkg/plugin/server"
++	"github.com/fatedier/frp/server/controller"
++	"github.com/fatedier/frp/server/metrics"
++)
++
++func TestTCPCountsOnlyBytesWrittenToUser(t *testing.T) {
++	previous := metrics.Server
++	metrics.Server = mem.ServerMetrics
++	t.Cleanup(func() { metrics.Server = previous })
++
++	for _, tc := range []struct {
++		name string
++		n    int
++		err  error
++	}{
++		{"short with error", 3, io.ErrClosedPipe},
++		{"short without error", 2, nil},
++		{"zero with error", 0, io.ErrClosedPipe},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			name := t.Name()
++			metrics.Server.NewProxy(name, "tcp")
++			t.Cleanup(func() { metrics.Server.CloseProxy(name, "tcp") })
++			before := mem.StatsCollector.GetProxiesByTypeAndName("tcp", name)
++
++			work := &meteringTestConn{r: strings.NewReader("outgoing payload"), write: func(b []byte) (int, error) { return len(b), nil }}
++			user := &meteringTestConn{r: strings.NewReader("input"), write: func([]byte) (int, error) { return tc.n, tc.err }}
++			conf := &v1.TCPProxyConfig{}
++			conf.GetBaseConfig().Type = "tcp"
++			p := &BaseProxy{
++				name: name, ctx: context.Background(), configurer: conf,
++				rc:            &controller.ResourceController{PluginManager: plugin.NewManager()},
++				getWorkConnFn: func() (net.Conn, error) { return work, nil },
++			}
++			p.handleUserTCPConnection(user)
++			after := mem.StatsCollector.GetProxiesByTypeAndName("tcp", name)
++			if in, out := after.PayloadIn-before.PayloadIn, after.PayloadOut-before.PayloadOut; in != 5 || out != int64(tc.n) {
++				t.Fatalf("payload counted = %d/%d, want 5/%d", in, out, tc.n)
++			}
++		})
++	}
++}
++
++type meteringTestConn struct {
++	net.Conn
++	r     *strings.Reader
++	write func([]byte) (int, error)
++}
++
++func (c *meteringTestConn) Read(b []byte) (int, error)  { return c.r.Read(b) }
++func (c *meteringTestConn) Write(b []byte) (int, error) { return c.write(b) }
++func (c *meteringTestConn) Close() error                { return nil }
++func (c *meteringTestConn) LocalAddr() net.Addr         { return &net.TCPAddr{} }
++func (c *meteringTestConn) RemoteAddr() net.Addr        { return &net.TCPAddr{} }
+diff --git a/server/proxy/proxy.go b/server/proxy/proxy.go
+index 3c75df2..858e8fa 100644
+--- a/server/proxy/proxy.go
++++ b/server/proxy/proxy.go
+@@ -262,29 +262,25 @@ func (pxy *BaseProxy) handleUserTCPConnection(userConn net.Conn) {
+ 	name := pxy.GetName()
+ 	proxyType := cfg.Type
+ 	metrics.Server.OpenConnection(name, proxyType)
+-	libio.Join(&meteredWorkConn{local, name, proxyType}, userConn)
++	libio.Join(
++		&meteredConn{local, name, proxyType, metrics.Server.AddTrafficIn},
++		&meteredConn{userConn, name, proxyType, metrics.Server.AddTrafficOut},
++	)
+ 	metrics.Server.CloseConnection(name, proxyType)
+ 	xl.Debugf("join connections closed")
+ }
+ 
+-// Record uncompressed bytes during transfer, including long-running connections.
+-type meteredWorkConn struct {
++// Record uncompressed bytes accepted by the destination during transfer.
++type meteredConn struct {
+ 	io.ReadWriteCloser
+ 	name, kind string
++	addTraffic func(name, kind string, n int64)
+ }
+ 
+-func (c *meteredWorkConn) Write(b []byte) (int, error) {
++func (c *meteredConn) Write(b []byte) (int, error) {
+ 	n, err := c.ReadWriteCloser.Write(b)
+ 	if n > 0 {
+-		metrics.Server.AddTrafficIn(c.name, c.kind, int64(n))
+-	}
+-	return n, err
+-}
+-
+-func (c *meteredWorkConn) Read(b []byte) (int, error) {
+-	n, err := c.ReadWriteCloser.Read(b)
+-	if n > 0 {
+-		metrics.Server.AddTrafficOut(c.name, c.kind, int64(n))
++		c.addTraffic(c.name, c.kind, int64(n))
+ 	}
+ 	return n, err
+ }
