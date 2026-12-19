@@ -25,3 +25,108 @@ jobs:
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./internal/sync ./internal/plugin ./internal/reconcile ./internal/alloc ./internal/store ./internal/plan ./internal/traffic
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/22frp-node" ./cmd/22frp-node
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            extension: ''
+          - os: windows
+            extension: .exe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build ${{ matrix.os }}/amd64 Agent
+        id: binary
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.os }}
+          GOARCH: amd64
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          commit=$(git rev-parse --short HEAD)
+          label=$commit
+          version=dev-$commit
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/tags/v* ]]; then
+            label=$GITHUB_REF_NAME
+            if [[ ! $label =~ ^v[A-Za-z0-9._-]*$ ]]; then
+              echo 'Version tag contains characters unsafe for release asset names.' >&2
+              exit 1
+            fi
+            version=${label#v}
+            version=${version:-v}
+          fi
+          name="22frp-node_${label}_${GOOS}_${GOARCH}${EXTENSION}"
+          built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          pkg=github.com/RandomEnch/22frp-node/internal/version
+          go build -trimpath -ldflags "-s -w -X $pkg.Version=$version -X $pkg.Commit=$commit -X $pkg.BuildTime=$built" \
+            -o "dist/$name" ./cmd/22frp-node
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Upload Agent executable
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.binary.outputs.name }}
+          path: dist/${{ steps.binary.outputs.name }}
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: agent-release-${{ github.ref }}
+    steps:
+      - name: Validate lowercase version tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! $TAG =~ ^v[A-Za-z0-9._-]*$ ]]; then
+            echo 'Only lowercase v-prefixed tags may publish releases.' >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 22frp-node_*
+          path: assets
+          merge-multiple: true
+      - name: Publish Agent executables
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! $TAG =~ ^v[A-Za-z0-9._-]*$ ]]; then
+            echo 'Version tag contains characters unsafe for release asset names.' >&2
+            exit 1
+          fi
+          assets=("assets/22frp-node_${TAG}_linux_amd64" "assets/22frp-node_${TAG}_windows_amd64.exe")
+          for asset in "${assets[@]}"; do
+            if [[ ! -f $asset || ! -s $asset ]]; then
+              echo "Missing or empty release asset: $asset" >&2
+              exit 1
+            fi
+          done
+          if release_info=$(gh release view "$TAG" --json tagName 2>&1); then
+            gh release upload "$TAG" --clobber "${assets[@]}"
+            gh release edit "$TAG" --draft=false --prerelease=false
+          elif [[ $release_info == *'release not found'* ]]; then
+            gh release create "$TAG" --verify-tag --generate-notes --draft=false --prerelease=false "${assets[@]}"
+          else
+            printf 'Unable to inspect existing GitHub Release: %s\n' "$release_info" >&2
+            exit 1
+          fi
