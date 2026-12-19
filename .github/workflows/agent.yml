@@ -25,6 +25,15 @@ jobs:
       - run: go test -count=1 ./...
       - run: go test -race -count=1 ./internal/sync ./internal/plugin ./internal/reconcile ./internal/alloc ./internal/store ./internal/plan ./internal/traffic
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/22frp-node" ./cmd/22frp-node
+      - name: Upload verified Linux/amd64 frps and license
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frps-linux-amd64
+          path: |
+            dist/frps_amd64
+            dist/LICENSE.frp
+          if-no-files-found: error
 
   build:
     runs-on: ubuntu-latest
@@ -78,6 +87,16 @@ jobs:
           name: ${{ steps.binary.outputs.name }}
           path: dist/${{ steps.binary.outputs.name }}
           if-no-files-found: error
+      - name: Build Windows/amd64 frps from the same patched source
+        if: matrix.os == 'windows'
+        run: bash deploy/build-frps.sh --windows-amd64
+      - name: Upload Windows/amd64 frps
+        if: github.event_name == 'push' && matrix.os == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frps-windows-amd64
+          path: dist/frps_amd64.exe
+          if-no-files-found: error
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -103,7 +122,12 @@ jobs:
           pattern: 22frp-node_*
           path: assets
           merge-multiple: true
-      - name: Publish Agent executables
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frps-*-amd64
+          path: assets
+          merge-multiple: true
+      - name: Publish Agent and frps executables
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,7 +138,15 @@ jobs:
             echo 'Version tag contains characters unsafe for release asset names.' >&2
             exit 1
           fi
-          assets=("assets/22frp-node_${TAG}_linux_amd64" "assets/22frp-node_${TAG}_windows_amd64.exe")
+          cp -- assets/frps_amd64 "assets/frps_${TAG}_linux_amd64"
+          cp -- assets/frps_amd64.exe "assets/frps_${TAG}_windows_amd64.exe"
+          assets=(
+            "assets/22frp-node_${TAG}_linux_amd64"
+            "assets/22frp-node_${TAG}_windows_amd64.exe"
+            "assets/frps_${TAG}_linux_amd64"
+            "assets/frps_${TAG}_windows_amd64.exe"
+            "assets/LICENSE.frp"
+          )
           for asset in "${assets[@]}"; do
             if [[ ! -f $asset || ! -s $asset ]]; then
               echo "Missing or empty release asset: $asset" >&2

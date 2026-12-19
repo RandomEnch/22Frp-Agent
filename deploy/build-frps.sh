@@ -3,8 +3,8 @@
 set -euo pipefail
 export GOWORK=off CGO_ENABLED=0 GOOS=linux
 go_cmd=${GO:-go}
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --test ) ]]; then
-  echo 'usage: build-frps.sh [--test]' >&2
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --test && $1 != --windows-amd64 ) ]]; then
+  echo 'usage: build-frps.sh [--test | --windows-amd64]' >&2
   exit 2
 fi
 work=$(mktemp -d)
@@ -29,6 +29,11 @@ if [[ ${1:-} == --test ]]; then
   done
 fi
 cp "$work/src/LICENSE" dist/LICENSE.frp
+if [[ ${1:-} == --windows-amd64 ]]; then
+  (cd "$work/src" && GOOS=windows GOARCH=amd64 "$go_cmd" build -mod=readonly -trimpath -ldflags '-s -w' -o "$work/frps.exe" ./cmd/frps)
+  install -m 755 "$work/frps.exe" dist/frps_amd64.exe
+  exit 0
+fi
 for arch in amd64 arm64; do
   (cd "$work/src" && GOARCH="$arch" "$go_cmd" build -mod=readonly -trimpath -ldflags '-s -w' -o "$work/frps" ./cmd/frps)
   install -m 755 "$work/frps" "dist/frps_$arch"
